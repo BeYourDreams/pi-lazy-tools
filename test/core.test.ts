@@ -12,11 +12,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import {
+	import {
 	resolveDefaultTools,
 	validateParams,
 	buildStartupNotice,
 	rankToolMatches,
+	goalTokens,
 	PI_BUILTIN_DEFAULT_TOOLS,
 	nonLoadableSourceReason,
 	resolveCompanionGroups,
@@ -613,6 +614,35 @@ assert.equal(rankToolMatches("按名字查找文件 find files by name", NOISY)[
 		assert.deepEqual(rankToolMatches("列出目录", POOL), ["fd"]);
 		assert.deepEqual(rankToolMatches("查找最近修改过的文件", POOL)[0], "fd");
 		assert.deepEqual(rankToolMatches("ls", POOL), []);
+	});
+});
+
+// ===== goalTokens（目标词元提取：拉丁整词 + 中文 2-gram + 中→英桥） =====
+describe("goalTokens", () => {
+	it("should tokenize a Chinese goal into CJK bigrams (no empty token set)", () => {
+		const tokens = goalTokens("写短剧 身份反差");
+		assert.ok(tokens.has("身份"), `应含中文 2-gram 身份; got: ${JSON.stringify([...tokens])}`);
+		assert.ok(tokens.has("反差"), `应含中文 2-gram 反差; got: ${JSON.stringify([...tokens])}`);
+		assert.ok(tokens.size > 0, "中文 goal 不得产生空词集（旧 split(\\W+) 会全丢）");
+	});
+
+	it("should tokenize an English goal into whole words and filter stopwords", () => {
+		const tokens = goalTokens("review using name project");
+		assert.ok(tokens.has("review"));
+		assert.ok(tokens.has("project"));
+		assert.ok(!tokens.has("using"), "虚词 using 应被剔除");
+		assert.ok(!tokens.has("name"), "虚词 name 应被剔除");
+	});
+
+	it("should bridge Chinese concepts to English keywords", () => {
+		const tokens = goalTokens("查找文件");
+		assert.ok(tokens.has("find"), "中文查找应桥出 find");
+		assert.ok(tokens.has("file"), "中文文件应桥出 file");
+	});
+
+	it("should return an empty set for an empty or whitespace goal", () => {
+		assert.equal(goalTokens("").size, 0);
+		assert.equal(goalTokens("   ").size, 0);
 	});
 });
 

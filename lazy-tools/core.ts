@@ -269,6 +269,62 @@ function ngramSet(text: string, n: number): string[] {
 	return out;
 }
 
+/** 拉丁词元：英文整词（≥2 字符、非虚词）。 */
+/** 英文虚词：对工具/技能描述而言全是噪声（"find files by name" 里的 by/name 会点亮
+ * 每个描述含 by 的工具）。中文语义靠 CJK 2-gram 承担。 */
+const EN_STOPWORDS = new Set([
+	"by", "of", "to", "in", "on", "at", "is", "it", "an", "and", "or", "for", "with",
+	"from", "that", "this", "name", "names", "use", "using", "want", "need", "please",
+]);
+
+function latinWords(text: string): string[] {
+	return text
+		.split(/\W+/)
+		.map((w) => w.trim())
+		.filter((w) => w.length >= 2 && !EN_STOPWORDS.has(w));
+}
+
+/** 中文 2-gram：中文语义的主载体（剔虚词、剔拉丁）。 */
+function cjkBigrams(text: string): string[] {
+	return ngramSet(text, 2).filter((g) => /[^\x00-\x7F]/.test(g));
+}
+
+/** 中文→英文概念桥：工具/技能描述多为英文（或混英文触发信号），无桥则中文 goal
+ * 零命中。刻意只收「描述里真会出现」的词，不求覆盖率——同义词越泛，噪声越大。 */
+const CN_SYNONYMS: readonly (readonly [RegExp, readonly string[]])[] = [
+	[/查找|搜索|搜一?下|找找|找/, ["find", "search"]],
+	[/文件/, ["file", "files"]],
+	[/目录|文件夹/, ["directory", "dir", "path"]],
+	[/内容|文本|字符串|代码里/, ["content", "text", "string"]],
+	[/最近|改动过|改过|变更|新加/, ["changed", "recent", "new"]],
+	[/截图|截屏/, ["screenshot"]],
+	[/浏览器|网页/, ["browser", "page"]],
+	[/重命名/, ["rename"]],
+	[/对比|比较|差异|不同/, ["diff", "compare"]],
+	[/段落|章节|小节/, ["section", "block"]],
+	[/安装|装上/, ["install", "setup"]],
+	[/终端|命令行/, ["shell", "command", "terminal"]],
+];
+
+/**
+ * 目标文本 → 匹配词元（拉丁整词 + 中文 2-gram + 中→英同义词桥）。
+ *
+ * 供工具候选匹配（rankToolMatches）与技能匹配（matchSkills）共用：技能描述常含中文
+ * （触发信号、用途），中文 goal 靠 2-gram 命中；英文词靠整词命中。
+ */
+export function goalTokens(goal: string): Set<string> {
+	const g = goal.trim().toLowerCase();
+	const tokens = new Set<string>();
+	if (!g) return tokens;
+	for (const w of latinWords(g)) tokens.add(w);
+	for (const b of cjkBigrams(g)) tokens.add(b);
+	// 中→英概念桥：中文 goal 命中英文描述（技能描述多含英文触发信号）。
+	for (const [re, words] of CN_SYNONYMS) {
+		if (re.test(g)) for (const w of words) tokens.add(w);
+	}
+	return tokens;
+}
+
 /**
  * Rank candidate tools by relevance to a natural-language goal.
  *
@@ -298,38 +354,14 @@ export function rankToolMatches(goal: string, toolInfos: ToolInfoLike[]): string
 
 	// 英文虚词：对工具描述而言全是噪声（"find files by name" 里的 by/name 会点亮
 	// 每个描述含 by 的工具）。中文语义靠 CJK 2-gram 承担。
-	const EN_STOPWORDS = new Set([
-		"by", "of", "to", "in", "on", "at", "is", "it", "an", "and", "or", "for", "with",
-		"from", "that", "this", "name", "names", "use", "using", "want", "need", "please",
-	]);
 	// 中文→英文概念桥：描述全是英文，无桥则中文 goal 零命中。刻意只收「描述里真会出现
 	// 的词」，不求覆盖率——同义词越泛，噪声越大。
-	const CN_SYNONYMS: readonly (readonly [RegExp, readonly string[]])[] = [
-		[/查找|搜索|搜一?下|找找|找/, ["find", "search"]],
-		[/文件/, ["file", "files"]],
-		[/目录|文件夹/, ["directory", "dir", "path"]],
-		[/内容|文本|字符串|代码里/, ["content", "text", "string"]],
-		[/最近|改动过|改过|变更|新加/, ["changed", "recent", "new"]],
-		[/截图|截屏/, ["screenshot"]],
-		[/浏览器|网页/, ["browser", "page"]],
-		[/重命名/, ["rename"]],
-		[/对比|比较|差异|不同/, ["diff", "compare"]],
-		[/段落|章节|小节/, ["section", "block"]],
-		[/安装|装上/, ["install", "setup"]],
-		[/终端|命令行/, ["shell", "command", "terminal"]],
-	];
 	/** 拉丁词元：goal 里真实写下的英文（或经同义词桥补出的英文）。 */
 	const ascii = new Set<string>();
 	/** 中文 2-gram：中文语义的主载体。 */
 	const cjk = new Set<string>();
-	for (const w of g.split(/\W+/)) {
-		if (w.length >= 2 && !EN_STOPWORDS.has(w)) ascii.add(w);
-	}
-	for (const g2 of ngramSet(g, 2)) {
-		// 2-gram 只为中文而生：英文已由整词覆盖，而拉丁 2-gram（il/le/nd/in…）纯属噪声，
-		// 会让「文件」类 goal 同时点亮 md_edit/md_diff/md_inspect 三家。
-		if (/[^\x00-\x7F]/.test(g2)) cjk.add(g2);
-	}
+	for (const w of latinWords(g)) ascii.add(w);
+	for (const g2 of cjkBigrams(g)) cjk.add(g2);
 	for (const [re, words] of CN_SYNONYMS) {
 		if (re.test(g)) for (const w of words) ascii.add(w);
 	}

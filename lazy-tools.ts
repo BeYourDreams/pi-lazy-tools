@@ -33,11 +33,12 @@ import {
 	validateParams,
 	buildStartupNotice,
 	rankToolMatches,
-nonLoadableSourceReason,
+	goalTokens,
+	nonLoadableSourceReason,
 	planCompanionRouting,
 	resolveCompanionGroups,
 	isAlwaysCallableExposure,
-PI_BUILTIN_DEFAULT_TOOLS,
+	PI_BUILTIN_DEFAULT_TOOLS,
 	type CompanionGroup,
 	type DefaultToolsCandidate,
 	type ToolSourceLike,
@@ -250,15 +251,30 @@ function summarizeSchema(schema: unknown): string {
 	return `{ ${parts.join(", ")} }`;
 }
 
-/** 目标与技能清单的粗略匹配（skill 不是工具：仅返路径，不动手执行）。 */
+/** 目标与技能清单的粗略匹配（skill 不是工具：仅返路径，不动手执行）。
+ *
+ * 中文 goal 靠 goalTokens 的 2-gram 命中技能描述（触发信号/用途多为中文）；
+ * 英文 goal 靠整词命中。旧实现 split(/\W+/) 把每个 CJK 字符当分隔符，
+ * 中文 goal 永远得到空词集，技能命中恒为零。
+ */
 function matchSkills(goal: string, skills: SkillMeta[]): SkillMeta[] {
-	const q = goal.toLowerCase().trim();
+	const q = goal.trim().toLowerCase();
 	if (!q) return [];
-	const words = q.split(/\W+/).filter((w) => w.length >= 2);
+	const tokens = goalTokens(q);
+	if (tokens.size === 0) return [];
+	const latin = new Set<string>();
+	const cjk = new Set<string>();
+	for (const t of tokens) {
+		if (/[^\x00-\x7F]/.test(t)) cjk.add(t);
+		else latin.add(t);
+	}
 	return skills.filter((s) => {
 		const hay = `${s.name} ${s.description}`.toLowerCase();
 		if (hay.includes(q)) return true;
-		return words.some((w) => hay.includes(w));
+		// 整句命中（中文）或整词/2-gram 命中（拉丁/中文）。
+		const latinHits = [...latin].filter((w) => hay.includes(w)).length;
+		const cjkHits = [...cjk].filter((b) => hay.includes(b)).length;
+		return cjkHits > 0 || latinHits >= 2;
 	});
 }
 

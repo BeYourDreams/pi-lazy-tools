@@ -795,6 +795,33 @@ describe("omnify (技能检索分支)", () => {
 			);
 		});
 	});
+
+	it("should match a Chinese-only goal against a skill via CJK bigrams", async () => {
+		await withHarness([], async (h) => {
+			// 中文技能描述 + 中文触发信号（身份反差类）。
+			h.fireBeforeAgentStart(
+				{
+					skills: [
+						{
+							name: "darenwu-fushou",
+							description:
+								"身份反差・隐藏大佬：让权威人物对主角毕恭毕敬。触发信号：扮猪吃虎、隐藏大佬、身份反差。",
+							filePath: "/skills/darenwu/SKILL.md",
+						},
+					],
+				},
+				"prompt",
+			);
+			const result = (await h.omnify({ goal: "写短剧 身份反差" })) as {
+				content: Array<{ type: string; text: string }>;
+			};
+			const text = result.content.map((c) => c.text).join("\n");
+			assert.ok(
+				text.includes("/skills/darenwu/SKILL.md"),
+				`中文 goal 应命中技能（2-gram）; got: ${text}`,
+			);
+		});
+	});
 });
 
 describe("lazy-tools startup notice (session_start)", () => {
